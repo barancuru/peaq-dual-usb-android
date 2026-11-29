@@ -4,6 +4,8 @@ A Samsung phone drives two cheap USB-C portable monitors as two independent DeX 
 
 This is a personal research project shared as-is. It is not affiliated with PEAQ or RACERTECH. No vendor code, firmware or vendor quantisation tables are included. Released under the [MIT License](LICENSE).
 
+The story of the project, with measurements: [Two USB monitors, one phone](https://barancuru.com.tr/two-usb-monitors-one-phone-dex/).
+
 This repository has two parts:
 
 - **Display driver (`tools/pattern-sender`, v0.79).** The phone drives two RACERTECH USB DISP panels (`34C7:2114`) as two independent Samsung DeX desktops at 1920 × 1080. It uses its own JPEG tile encoder (GPU compute shader with CPU fallback), sparse updates, zero-copy capture (SurfaceTexture → GPU) and a thermal cap. Read [DeX desktop](docs/DEX-DESKTOP.md) for the design, measurements and known limits. Build and install with `tools/build-pattern-sender-linux.sh` and `tools/deploy-dex.sh`. The signing key and the video tables are private and are not in Git. CI compiles the driver and runs the tests that need no private file (`tools/test-pattern-sender.sh`).
