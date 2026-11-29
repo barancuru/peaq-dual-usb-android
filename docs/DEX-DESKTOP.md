@@ -135,7 +135,7 @@ Boşta (ekranlar sabit): %13 işlemci, 15–19 KB/sn USB, pil +1,5 A şarj. Tele
 - **Pil:** İki panelde video oynarken şarjda bile pil net olarak azalır (−0,6…−0,8 A, § 8). Uzun video oturumu için bu bilinçli bir sınır; boşta pil şarj olur.
 - **CI:** `tools/test-pattern-sender.sh` bütün kaynağı derler ve gizli varlık istemeyen 14 testi koşar. Kodlayıcı testleri (`TileEncoderTest`, `SparseModelTest` vb.) gizli video tablolarını istediği için elle koşulur; imzalı APK yalnız `tools/build-pattern-sender-linux.sh` ile yerelde üretilir.
 
-## 11. İşlemci profili (0.75–0.76, 29 Kasım akşamüstü)
+## 12. İşlemci profili ve sıfır kopya (0.75–0.79, 29 Kasım akşamüstü)
 
 `<profileable android:shell="true"/>` ile `simpleperf record --app tr.curu.peaqsender -e cpu-clock` çalışır (`-p` ve donanım sayaçları kabuğa kapalı). İki tam ekran videoda uygulamanın işlemci zamanı (çağrı ağacıyla, kapsayıcı):
 
@@ -157,7 +157,7 @@ Boşta (ekranlar sabit): %13 işlemci, 15–19 KB/sn USB, pil +1,5 A şarj. Tele
 
 - 0.79 kablo testi (29 Kasım 17:06): kesintiden 8 sn sonra oturum sıfır kopyayla kendiliğinden sürdü (yeni SurfaceTexture, öz-test geçti), helper 1 pencereyi paneline geri taşıdı.
 
-## 12. Süper hızlı şarj yolu: USB-C hub (29 Kasım akşam)
+## 13. Şarj yolu: USB-C hub (29 Kasım akşam)
 
 Panel üzerinden şarjda telefon yalnız AFC 9V görür (`charger_type:1`, `online:19`, ~15 W); panelin şarj geçişi PD/PPS taşımaz. Çalışan düzen (Baseus CAHUB-CT0G 11'i 1 arada hub):
 

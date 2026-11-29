@@ -2,13 +2,16 @@
 
 A Samsung phone drives two cheap USB-C portable monitors as two independent DeX desktops, with no vendor app and no PC. The panels speak a proprietary JPEG-tile protocol over USB bulk transfers; this repository holds the reverse-engineered protocol notes, an on-phone encoder and the helper that creates the DeX displays.
 
-This is a personal research project shared as-is. It is not affiliated with PEAQ or RACERTECH. No vendor code, firmware or vendor quantisation tables are included. Released under the [MIT License](LICENSE).
+This is a personal research project shared as-is. It is not affiliated with PEAQ or RACERTECH. No vendor code, firmware or vendor quantisation tables are included. Released under the [MIT License](LICENSE); third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 The story of the project, with measurements: [Two USB monitors, one phone](https://barancuru.com.tr/two-usb-monitors-one-phone-dex/).
 
 This repository has two parts:
 
 - **Display driver (`tools/pattern-sender`, v0.79).** The phone drives two RACERTECH USB DISP panels (`34C7:2114`) as two independent Samsung DeX desktops at 1920 × 1080. It uses its own JPEG tile encoder (GPU compute shader with CPU fallback), sparse updates, zero-copy capture (SurfaceTexture → GPU) and a thermal cap. Read [DeX desktop](docs/DEX-DESKTOP.md) for the design, measurements and known limits. Build and install with `tools/build-pattern-sender-linux.sh` and `tools/deploy-dex.sh`. The signing key and the video tables are private and are not in Git. CI compiles the driver and runs the tests that need no private file (`tools/test-pattern-sender.sh`).
+- **Hardware and test environment.** Two PEAQ PMO-P150-FDB portable monitors (RACERTECH USB DISP controllers, `34C7:2114`), Samsung Galaxy S24+ (SM-S926B), Android 17, One UI 9.0.
+- **Build boundary.** The display driver is published as research source code, not as a turnkey end-user release. Building a working APK needs separately supplied protocol tables and local signing credentials. CI verifies compilation and the tests that need no private file.
+- **Third-party code.** The integer DCT follows libjpeg's `jfdctint`; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - **Diagnostics app (`app/`, v0.3).** The read-only USB diagnostics below. CI builds this APK.
 
 ## Diagnostics app (v0.3)
