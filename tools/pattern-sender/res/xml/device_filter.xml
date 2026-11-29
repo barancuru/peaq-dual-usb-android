@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- PEAQ panel (0x34c7:0x2114). Lets the user make this app the default handler so Android grants USB access on every attach. -->
+<resources>
+    <usb-device vendor-id="13511" product-id="8468" />
+</resources>

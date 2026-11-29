@@ -1,0 +1,176 @@
+#version 310 es
+// GPU tile encoder (0.54): one invocation per 32x8 tile. Byte-for-byte port of TileEncoder.encodeTile(keep=64) with
+// abgr input: colour conversion, libjpeg islow integer DCT, quantisation, baseline Huffman + 0xFF00 stuffing.
+// Unchanged tiles (pixels equal to the previous upload) are skipped unless force==1. Tiles over 768 bytes or with an
+// AC category > 10 are flagged for the CPU path (KEEP_STEPS trimming lives there).
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer Pixels { uint pix[]; };      // width*height, 0xAABBGGRR
+layout(std430, binding = 1) buffer Previous { uint prev[]; };            // last uploaded frame (GPU copy)
+layout(std430, binding = 2) readonly buffer Tables {
+    int quant[256];      // [set*64 + natural index]: 0 fine luma, 1 fine chroma, 2 coarse luma, 3 coarse chroma (0.65)
+    uint huff[1024];     // [table*256 + symbol] = code << 8 | length; tables 0,1 DC (luma, chroma), 2,3 AC
+};
+layout(std430, binding = 3) writeonly buffer Scans { uint scan[]; };     // 192 words (768 bytes) per tile slot
+layout(std430, binding = 4) writeonly buffer Sizes { uint size[]; };     // bytes, or SAME / OVERFLOW
+layout(std430, binding = 5) buffer Coarse { uint coarse[]; };   // per tile: bit 0 coarse tables (0.65), bit 1 encode even if unchanged (0.71),
+                                                                 // bit 2 hot: the shader picks bit 0 from the tile's sharpness and writes it back (0.77)
+#ifdef PROFILE
+// 0.72 profiling variants (host prepends #define PROFILE 1|2|3): every tile, no change detection, no `prev` writes.
+// 1 = colour conversion only, 2 = + DCT and quantisation, 3 = full encode (writes scan/size; the real pass rewrites them).
+layout(std430, binding = 6) writeonly buffer Junk { uint junk[]; };
+#endif
+uniform int width;
+uniform int force;
+
+const uint SAME = 0xFFFFFFFEu, OVERFLOW = 0xFFFFFFFFu;
+const int ZIG[64] = int[64](0,1,8,16,9,2,3,10,17,24,32,25,18,11,4,5,12,19,26,33,40,48,41,34,27,20,13,6,7,14,21,28,
+    35,42,49,56,57,50,43,36,29,22,15,23,30,37,44,51,58,59,52,45,38,31,39,46,53,60,61,54,47,55,62,63);
+
+int co[64];   // 0.66: one private array (samples → DCT → quantised, in place); halves per-thread storage
+uint acc; int nbits; int nbytes; uint word; int base; bool bad;
+
+void emit(uint b) {
+    if (nbytes >= 768) { bad = true; return; }
+    int shift = (nbytes & 3) * 8;
+    word = (shift == 0) ? b : (word | (b << uint(shift)));
+    if ((nbytes & 3) == 3) scan[base + (nbytes >> 2)] = word;
+    nbytes++;
+}
+void put(uint value, int length) {
+    acc = (acc << uint(length)) | (value & ((1u << uint(length)) - 1u));
+    nbits += length;
+    while (nbits >= 8) {
+        nbits -= 8;
+        uint b = (acc >> uint(nbits)) & 255u;
+        emit(b);
+        if (b == 255u) emit(0u);
+    }
+    acc &= (1u << uint(nbits)) - 1u;
+}
+void symbol(int table, int s) {
+    uint h = huff[table * 256 + s];
+    if ((h & 255u) == 0u) { bad = true; return; }
+    put(h >> 8, int(h & 255u));
+}
+int category(int v) { int n = abs(v); return n == 0 ? 0 : findMSB(n) + 1; }
+void amplitude(int v, int c) { if (c > 0) put(uint(v < 0 ? v + (1 << c) - 1 : v), c); }
+int descale(int x, int n) { return (x + (1 << (n - 1))) >> n; }
+
+void fdct() { // libjpeg jfdctint, CONST_BITS 13, PASS1_BITS 2; int32 is exact for 8-bit samples (see TileEncoder)
+    for (int r = 0; r < 64; r += 8) {
+        int t0=co[r]+co[r+7], t7=co[r]-co[r+7], t1=co[r+1]+co[r+6], t6=co[r+1]-co[r+6];
+        int t2=co[r+2]+co[r+5], t5=co[r+2]-co[r+5], t3=co[r+3]+co[r+4], t4=co[r+3]-co[r+4];
+        int t10=t0+t3, t13=t0-t3, t11=t1+t2, t12=t1-t2;
+        co[r]=(t10+t11)<<2; co[r+4]=(t10-t11)<<2;
+        int z1=(t12+t13)*4433;
+        co[r+2]=descale(z1+t13*6270,11); co[r+6]=descale(z1-t12*15137,11);
+        int a1=t4+t7, a2=t5+t6, a3=t4+t6, a4=t5+t7, z5=(a3+a4)*9633;
+        t4*=2446; t5*=16819; t6*=25172; t7*=12299; a1*=-7373; a2*=-20995; a3*=-16069; a4*=-3196; a3+=z5; a4+=z5;
+        co[r+7]=descale(t4+a1+a3,11); co[r+5]=descale(t5+a2+a4,11); co[r+3]=descale(t6+a2+a3,11); co[r+1]=descale(t7+a1+a4,11);
+    }
+    for (int c = 0; c < 8; c++) {
+        int t0=co[c]+co[c+56], t7=co[c]-co[c+56], t1=co[c+8]+co[c+48], t6=co[c+8]-co[c+48];
+        int t2=co[c+16]+co[c+40], t5=co[c+16]-co[c+40], t3=co[c+24]+co[c+32], t4=co[c+24]-co[c+32];
+        int t10=t0+t3, t13=t0-t3, t11=t1+t2, t12=t1-t2;
+        co[c]=descale(t10+t11,2); co[c+32]=descale(t10-t11,2);
+        int z1=(t12+t13)*4433;
+        co[c+16]=descale(z1+t13*6270,15); co[c+48]=descale(z1-t12*15137,15);
+        int a1=t4+t7, a2=t5+t6, a3=t4+t6, a4=t5+t7, z5=(a3+a4)*9633;
+        t4*=2446; t5*=16819; t6*=25172; t7*=12299; a1*=-7373; a2*=-20995; a3*=-16069; a4*=-3196; a3+=z5; a4+=z5;
+        co[c+56]=descale(t4+a1+a3,15); co[c+40]=descale(t5+a2+a4,15); co[c+24]=descale(t6+a2+a3,15); co[c+8]=descale(t7+a1+a4,15);
+    }
+}
+
+void main() {
+    int columns = width / 32;
+    int tile = int(gl_GlobalInvocationID.x);
+    int rows = int(size.length()) / columns;
+    if (tile >= columns * rows) return;
+    int tx = tile % columns, ty = tile / columns;
+    int origin = ty * 8 * width + tx * 32;
+#ifdef PROFILE
+    int sink = 0;
+    if (false) {
+#else
+    if (force == 0 && (coarse[tile] & 2u) == 0u) {
+#endif
+        bool same = true;
+        for (int y = 0; y < 8 && same; y++) for (int x = 0; x < 32; x++)
+            if (pix[origin + y * width + x] != prev[origin + y * width + x]) { same = false; break; }
+        if (same) { size[tile] = SAME; return; }
+    }
+#ifndef PROFILE
+    for (int y = 0; y < 8; y++) for (int x = 0; x < 32; x++) prev[origin + y * width + x] = pix[origin + y * width + x];
+#endif
+
+    acc = 0u; nbits = 0; nbytes = 0; word = 0u; base = tile * 192; bad = false;
+    int predictor[3] = int[3](0, 0, 0);
+    uint ctl = coarse[tile];
+    if ((ctl & 4u) != 0u) {
+        // 0.77: TileEncoder.sharp on the GPU (SHARP_STEP 48, SHARP_EDGES 6): odd rows, neighbour luma steps.
+        // A hot tile with few sharp edges takes the coarse tables; text and fine lines stay fine.
+        int edges = 0; bool sharp = false;
+        for (int row = 1; row < 8 && !sharp; row += 2) {
+            int last = -1;
+            for (int i = 0; i < 32; i++) {
+                uint p = pix[origin + row * width + i];
+                int luma = (int(p & 255u) + 2 * int((p >> 8) & 255u) + int((p >> 16) & 255u)) >> 2;
+                if (last >= 0 && abs(luma - last) >= 48) { edges++; if (edges >= 6) { sharp = true; break; } }
+                last = luma;
+            }
+        }
+        ctl = (ctl & ~1u) | (sharp ? 0u : 1u);
+        coarse[tile] = ctl;
+    }
+    int qbase = (ctl & 1u) != 0u ? 128 : 0;
+    for (int block = 0; block < 4; block++) for (int component = 0; component < 3; component++) {
+        for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
+            uint p = pix[origin + y * width + block * 8 + x];
+            int r = int(p & 255u), g = int((p >> 8) & 255u), b = int((p >> 16) & 255u);
+            co[y * 8 + x] = component == 0 ? ((19595*r + 38470*g + 7471*b + 32768) >> 16) - 128
+                : component == 1 ? (-11059*r - 21709*g + 32768*b + 32768) >> 16
+                : (32768*r - 27439*g - 5329*b + 32768) >> 16;
+        }
+#if defined(PROFILE) && PROFILE == 1
+        sink += co[0] + co[63]; continue;
+#endif
+        int table = component == 0 ? 0 : 1;
+        bool uniformBlock = true;
+        for (int i = 1; i < 64; i++) if (co[i] != co[0]) { uniformBlock = false; break; }
+        if (uniformBlock) {
+            int q = quant[qbase + table * 64], num = 16 * co[0] + q, den = 2 * q; // == Math.round(8.0*s/q)
+            for (int i = 1; i < 64; i++) co[i] = 0;
+            co[0] = num >= 0 ? num / den : -((-num + den - 1) / den);
+        } else {
+            fdct();
+            for (int i = 0; i < 64; i++) {
+                int d = quant[qbase + table * 64 + i] << 3, c = co[i];
+                co[i] = c < 0 ? -((-c + (d >> 1)) / d) : (c + (d >> 1)) / d;
+            }
+        }
+#if defined(PROFILE) && PROFILE == 2
+        sink += co[0] + co[1] + co[8]; continue;
+#endif
+        int delta = co[0] - predictor[component]; predictor[component] = co[0];
+        int cat = category(delta);
+        symbol(table, cat); amplitude(delta, cat);
+        int run = 0;
+        for (int index = 1; index < 64; index++) {
+            int v = co[ZIG[index]];
+            if (v == 0) { run++; continue; }
+            while (run >= 16) { symbol(table + 2, 0xf0); run -= 16; }
+            cat = category(v);
+            if (cat > 10) bad = true;
+            symbol(table + 2, (run << 4) | cat); amplitude(v, cat); run = 0;
+        }
+        if (run > 0) symbol(table + 2, 0);
+        if (bad) break;
+    }
+    if (!bad && nbits > 0) put((1u << uint(8 - nbits)) - 1u, 8 - nbits);
+    if (!bad && (nbytes & 3) != 0) scan[base + (nbytes >> 2)] = word;
+    size[tile] = bad ? OVERFLOW : uint(nbytes);
+#ifdef PROFILE
+    junk[tile] = uint(sink);
+#endif
+}

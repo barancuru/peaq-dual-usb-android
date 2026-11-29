@@ -1,0 +1,117 @@
+# Phone-only RACERTECH USB tracing
+
+## Feasibility and current status
+
+The supplied APK is `com.RacerTech.usbdisplay`, version code 10 (`ProjRotateTP_v1.26.1002`), min SDK 32 and target SDK 36. The base declares required ABI and density split types. The archive has an ARM64 split, an xxhdpi split and Arabic, English and Turkish language splits. The base and ABI split declare `extractNativeLibs=false`. The ARM64 split contains `libjxenc1.0.so`. Read-only ADB probes on the connected phone reported API 37, `arm64-v8a` and a 4096-byte page size. The user subsequently confirmed the original package, version, and matching base and ARM64 hashes on the phone.
+
+A diagnostic copy is **conditionally feasible**. Both methods of instrumentation require a rebuilt base and a consistently signed split set. The existing vendor certificate is required for an in-place upgrade. Use a distinct diagnostic package ID and new local signing key to preserve the working installation and its data. A secondary profile alone does not resolve a package/signature collision on the same device. Package renaming must preserve relative component resolution, native class names, resources and internal routing. Signature-bound permissions, vendor integrity checks, platform policies and package-dependent code may prevent behavioral equivalence. Stop if any of these blocks the copy. Android's developer-verification documentation describes ADB installation for development, and device policy can still apply. [Android app signing](https://developer.android.com/studio/publish/app-signing) · [Developer verification FAQ](https://developer.android.com/developer-verification/guides/faq) · [USB host permissions](https://developer.android.com/develop/connectivity/usb/host)
+
+| Approach | Assessment |
+| --- | --- |
+| Minimal smali | Replace each reviewed Android call with a same-signature static wrapper that takes the connection as its first argument, invokes the original exactly once and observes entry and exit. This catches retries and direct writes while preserving register counts at the call sites. A no-network implementation still needs a private capture store and deliberate arming UI. It needs a matching wrapper prototype for each overload, preserved exception propagation, and a DEX verifier check after assembly. This branch provides the Gadget tracer. |
+| Frida Gadget | Add a matched Android ARM64 Gadget and load it through a narrowly scoped `System.loadLibrary("gadget")` call during diagnostic activity startup, before USB attachment. Use authenticated loopback listen mode and `on_load: resume`. A locally compiled script can observe the existing calls without rewriting vendor USB call sites. Gadget adds a library and changes timing. Its Java bridge and ART support must be tested on this exact API 37 build. [Frida Gadget](https://frida.re/docs/gadget/) · [Frida JavaScript API](https://frida.re/docs/javascript-api/) |
+
+Keep target SDK 36 for the diagnostic comparison. Android 17 has both all-app and target-SDK-dependent behavior changes. Check Samsung's installation policy and launch the copy with the panel detached after approval. Gadget listen mode needs the ordinary `android.permission.INTERNET` manifest permission for its local socket. The supplied base already declares this permission. Keep the listener on `127.0.0.1` with no ADB forwarding. Use a fresh MediaProjection consent for every new projection session and preserve the vendor's foreground-service declarations. [Android 17 all-app changes](https://developer.android.com/about/versions/17/behavior-changes-all) · [Android 17 target-SDK changes](https://developer.android.com/about/versions/17/behavior-changes-17) · [MediaProjection](https://developer.android.com/media/grow/media-projection)
+
+## Trace points verified in DEX and ELF
+
+The owner in DEX is `Lcom/racertech/usbdisp/UsbVirtualDisplay;`. The Java wrappers return signed int results.
+
+| DEX method | ELF caller | Android call sites |
+| --- | --- | --- |
+| `controlTransfer(IIII[BII)I` | `ControlTransfer` at `0x45aa4` calls `CallIntMethod` at `0x45b9c`. The upstream calls include status, EDID, version, power, resolution and table helpers. | `UsbDeviceConnection.controlTransfer(IIII[BII)I` |
+| `bulkTransfer([BII)I` | `BulkTransfer` at `0x45cb0` calls `CallIntMethod` at `0x45d78` and `0x45de8` for chunk and remainder paths. Upstream `usbdev::Write` is at `0x46404`. | `UsbDeviceConnection.bulkTransfer(Landroid/hardware/usb/UsbEndpoint;[BIII)I` with buffer offset, length and timeout. |
+
+`JNI_OnLoad` calls `InitializeUsbHelper` at `0x44374`. The helper body is at `0x458b0` and resolves the Java methods at runtime. DEX methods `d()V`, `I(IZ)V`, `L(II)V` and `M(II)V` also invoke the shared control wrapper. The observer labels this call site `display-control-wrapper`. A setup tuple and sequence can suggest a native helper match but the trace contains no native call stack. DEX `F(II)Z` calls Android control transfer directly. DEX `k(UsbDeviceConnection,UsbEndpoint)` also calls directly on a bulk recovery path, with standard endpoint request type 2, request 1, value 0, endpoint address as index and length 0. `hc0.run()` has a separate four-argument Android bulk call for the touch path. The tracer covers the display calls in the table plus `F` and `k`, and excludes the separate touch bulk call. Control setup metadata can include calls related to touch because the control wrapper is shared. It leaves Java's retry logic in place. See [static protocol analysis](APK_ANALYSIS.md).
+
+## Read-only preflight
+
+Run ADB from Termux with wireless debugging paired in Android Settings. Use Debian PRoot for CLI tools that need glibc. Install tooling into private phone storage and keep the workspace outside the repository and shared Downloads. The Windows and Linux x86 build-tools binaries cannot run directly on the phone's ARM64 userspace. Verify ARM64-native `aapt2`, `aapt` and `zipalign`, an Apktool-compatible JDK, Java `apksigner`, Python 3.10+ with a working `frida` binding, and Node/npm for `frida-compile`. Match the Python Frida core version to the Android ARM64 Gadget release. Record tool versions, source URLs and hashes locally.
+
+```sh
+# In Termux
+adb devices
+adb shell getprop ro.build.version.sdk
+adb shell getprop ro.product.cpu.abilist
+adb shell getconf PAGE_SIZE
+adb shell am get-current-user
+adb shell pm path --user current com.RacerTech.usbdisplay
+adb shell pm list packages --user current | rg -i 'racertech|usbdisplay'
+```
+
+Run these commands from native Termux and select the phone's wireless target explicitly with `adb -s <wireless-target>`. If the package inventory differs, identify the installed app in Settings and repeat with its exact ID and correct user. Do not start a modified APK to resolve this discrepancy.
+
+```sh
+# In the private PRoot home. Import the archive read-only from its mounted location.
+umask 077
+trace_dir=$(mktemp -d "$HOME/peaq-trace.XXXXXX")
+chmod 700 "$trace_dir"
+unzip -l /sdcard/Download/racertech-app.zip
+unzip -n /sdcard/Download/racertech-app.zip 'racertech-app/*.apk' -d "$trace_dir"
+for apk in "$trace_dir"/racertech-app/*.apk; do
+  sha256sum "$apk"
+  aapt dump badging "$apk" | sed -n '1,4p'
+  apksigner verify --print-certs "$apk"
+done
+```
+
+Use `adb pull` on each exact `pm path` result into a second private directory if the installed package is readable. This is a read-only way to check the working package certificate, version and split selection. If the installation cannot be identified, record the discrepancy and stop before repackaging. Compare the base, ABI split and library hashes with [APK analysis](APK_ANALYSIS.md). Record which splits the known-working app uses and compare their versions and certificates. Take the baseline with one physical panel, closing PEAQ and any competing USB owner first. On the original app, check permission, mirror start, stationary test image, stop and replug visually. Repeat with the second panel in a separate session. Use labels such as panel A and panel B and omit USB paths and serials from any checked-in summary. The original run provides a behavioral baseline. USB transfer evidence requires runtime instrumentation or a trace from an independent source.
+
+The supplied archive contains version code 10 throughout, with one base and five configuration splits: ARM64, xxhdpi, Arabic, English and Turkish. Compare this inventory to the installed set. Preserve the installed split selection, dependencies and resource IDs in the diagnostic build. The supplied base has min SDK 32 and target SDK 36. Its three provider authorities, including `com.racertech.usbdisp.fileProvider`, must be checked for collisions. Inspect provider references, intent actions, signature permissions, package-dependent code and signing or Play integrity checks before deciding whether the alternate ID can run side by side. Stop if the app requires the original ID or signer.
+
+Check the vendor ELF and the selected Android ARM64 Gadget independently with `readelf -h -lW`. The supplied vendor ELF has AArch64 machine type and 16 KiB LOAD alignment. Check the phone page size and APK alignment separately. Record the exact Gadget and client versions and verify that the chosen client imports `frida`. Test authenticated loopback from the phone during the approved runtime check. APK metadata and ELF inspection cannot establish that the Java bridge works on the phone's Android 17 build. Keep the panel detached during the first approved runtime check. [Android page-size support](https://developer.android.com/guide/practices/page-sizes) · [Frida Gadget](https://frida.re/docs/gadget/)
+
+## Local preparation and installation gate
+
+The [binary packaging control](BINARY_PACKAGING.md) supersedes the full Apktool rebuild in the [earlier audit](REPACKAGING_AUDIT.md). It preserves resource tables and the typed foreground-service flags, and makes the frame-dump receiver app-private. Installation and runtime fidelity remain gated.
+
+The following preparation is manual and conditional on the preflight. This repository contains no signing key or APK and runs no APK build or installation command for the vendor copy.
+
+1. Retain the original files and use the verified binary-manifest approach from the packaging control. Preserve resource tables and split metadata. Record the exact tool versions and reviewed patch, and verify both density resources and DEX before proceeding.
+2. Choose a distinct ID such as `org.peaq.research.racertrace`. Apply the new manifest package consistently across the split set. Resolve relative class names against the original namespace, preserve `com.racertech.usbdisp` class descriptors for JNI, and audit provider authorities, locally defined permissions and runtime package-derived identifiers for collisions. Preserve split names, required types, resources and version codes. Keep USB permissions and MediaProjection consent on the normal platform paths.
+3. For Gadget, add the Android ARM64 `libgadget.so` alongside the vendor library in the ABI split. Add `libgadget.config.so` beside it containing `{"interaction":{"type":"listen","address":"127.0.0.1","port":27042,"on_load":"resume","token":"<fresh local random token>"}}`. Use a private random token generated locally, for example with `openssl rand -hex 32`. On this archive plan an explicit extracted-library layout so the adjacent config is readable as a file. Review `extractNativeLibs` consistently across manifests, while keeping the original vendor ELF byte-identical. Add the load call at the reviewed diagnostic activity entry and verify the DEX invokes `System.loadLibrary` only there. Review the config file and its packaged path before launching. After the gate, confirm the running listener accepts the local token, rejects unauthenticated sessions and binds only to loopback. [Frida Gadget packaging](https://frida.re/docs/gadget/)
+4. Package each reviewed set of changes into a separate unsigned APK while retaining the original entry payloads and compression outside the reviewed edits. Align each unsigned output, then use `apksigner sign --ks /private/path/local-key.jks --out /private/path/signed.apk /private/path/aligned.apk` only under separate user control. Compare `apksigner verify --print-certs` for every output and verify alignment, package ID, declared permissions, component routing, split metadata and vendor library digest. Check the diagnostic package ID and authorities against the phone's package inventory. [ADB split installation](https://developer.android.com/tools/adb) · [APK signing](https://developer.android.com/tools/apksigner) · [Native alignment](https://developer.android.com/tools/zipalign)
+5. **Installation gate.** Stop with the signed and verified local set. The user must explicitly review and authorize installing the distinct diagnostic ID after seeing the original baseline, exact APK list, signer, patch diff, ABI check, Gadget access settings and rollback plan. If authorization follows, use one `adb install-multiple` transaction listing only the reviewed signed base and required matching splits. Preserve the original app and its data. For rollback, stop the diagnostic app and clear its temporary USB ownership by detaching. Restore normal use by reopening the original app after detaching, then reconnecting one panel and following Android's USB and projection prompts. If Android keeps routing to the diagnostic copy, clear that copy's USB default in Settings. Any removal is a separate user decision, limited to the diagnostic ID. If the original ever needs reinstalling, use Play or the complete verified original-signed split set under separate approval. APK files do not back up app data. Do not use permission, signature or verification overrides.
+
+For the supplied hash, the loader can be a private static no-argument helper in the decoded `Lcom/racertech/usbdisp/MainActivity;`. The helper needs one local register, a `const-string v0, "gadget"`, an `invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V`, and `return-void`. Insert an `invoke-static {}` of that helper immediately after the existing `invoke-super` for `onCreate(Bundle)`. This leaves the existing method's register allocation and control flow intact. Review the disassembly and launch with the panel unplugged after approval.
+
+## Capture procedure after the gate
+
+Check the observer locally with `node tools/tracing/test_usb_trace.cjs`. The mock test exercises unchanged arguments and results, a short OUT transfer, allowlisted IN bytes, omitted EDID bytes and exception propagation. ART compatibility and the platform hook coverage remain device validation steps.
+
+Compile the script in a private Node project, and save the lockfile locally. The versions below compiled the observer on the ARM64 workstation environment. The local npm audit flagged a moderate finding in the compiler dependency tree. Use only the reviewed agent source and local test inputs with the toolchain.
+
+```sh
+# REPO is the absolute path to the PEAQ checkout as visible in Debian PRoot.
+cd "$trace_dir"
+npm init -y
+npm install --save-exact frida-compile@19.1.0 frida-java-bridge@7.1.0
+cp "$REPO/tools/tracing/usb_trace.js" agent.js
+npx --no-install frida-compile agent.js -o agent.bundle.js
+python3 "$REPO/offline/checkerboard.py" "$trace_dir/checkerboard.ppm" --width 320 --height 240 --tile 16
+python3 "$REPO/tools/tracing/capture.py" metadata "$trace_dir/cold-start.json" --script "$trace_dir/agent.bundle.js"
+```
+
+1. First launch the approved copy with the panel unplugged. Confirm startup, local authentication and hook readiness. Close the original app and PEAQ. Attach one panel and use Android's USB grant for the diagnostic copy. MediaProjection and foreground-service checks remain in force. Confirm preview behavior with the hooks disarmed, then stop and detach.
+2. Start a metadata window before attaching and starting mirroring. Record phases separately as needed to fit the 15-second limit. Use distinct files for cold start, first frame, stable idle, stop and reconnect. Perform a normal stop, then repeat the sequence for another live attachment. A metadata trace has no transfer payloads. Repeat cold start in `control` mode to collect the allowlisted control bytes while keeping all bulk payloads out. Use the same collector command with a fresh output path and `control` in place of `metadata`. Denied permission, crashes, timeouts, malformed observation, display corruption, or divergence from the original baseline invalidate that run. Discard the active capture with Ctrl-C, stop mirroring and detach the panel. If the UI is unresponsive, force-stop only the approved diagnostic ID using Android Settings or `adb shell am force-stop --user current org.peaq.research.racertrace` if that is the ID you approved. Investigate before retrying.
+3. Use `test-image` only with an original checkerboard or solid-color image and an explicit `START` and stop. Prefer Android's single-app projection if offered and verify it shares only the image viewer. Keep notifications and unrelated content out of the shared surface, including when returning to the terminal to stop capture. If the vendor forces whole-screen projection and those conditions cannot be met, use metadata or control mode. For a crash or unexpected screen exposure, discard the capture with Ctrl-C and stop mirroring. Stop the diagnostic process when finished so its local listener closes.
+4. First open the generated pattern in the chosen viewer. If it cannot open PPM, convert the file to PNG locally with ImageMagick and import only that synthetic image. Record the SHA-256 of the file actually projected. Repeat the test-image window for a solid color, checkerboard and one intentional region change. Start each run with only one connected panel. Start and stop from the terminal while only the chosen image viewer is projected. Record the visible result and phase locally, and repeat equivalent runs on each panel. Reject a partial frame if the capture reaches a limit or stops during a transfer.
+5. The script records ordered entry IDs, monotonic entry/exit timestamps, setup fields, endpoint, offset, requested length, timeout and signed return value. It observes each scoped platform call once and propagates the original result or exception. OUT data is copied before submission and clipped to the reported positive return count. IN data is copied afterward only for allowlisted control responses. EDID data blocks, version strings, touch and unrecognized control payloads are omitted. The window caps collection at 4096 records, 512 KiB of bytes and 15 seconds. The collector writes mode-0600 JSON in a mode-0700 directory outside the checkout. Logging affects timing even though the hook passes the same arguments and bytes through. Reject observations spanning an interrupted or incomplete capture when deriving a complete frame.
+
+## Empty metadata windows
+
+The observer exposes platform overloads through `hooks()` and reviewed vendor wrapper hooks through `contexts()`. During an armed metadata window it counts calls before site filtering. Counts distinguish reviewed matches, unmatched calls, and transfer exceptions. Site filtering uses a thread-local context set around the original `UsbVirtualDisplay.controlTransfer`, `bulkTransfer`, `F`, and `k` methods. The wrapper invokes its original exactly once and restores the previous context in `finally`, including on exceptions. Hooks require all four reviewed contexts before reporting ready. Calls outside these contexts remain unmatched. The eight-argument control and four-argument bulk overloads are count-only. Delegation can increment multiple invocation counters.
+
+No runtime stack walking is used. On the tested Samsung Android 17 build, the earlier observer stopped on its first bulk call with a backtrace error; a follow-up stack probe crashed the diagnostic process. Do not reuse that probe. Metadata reports `call_site_tracking: reviewed-wrapper-context` and `stack_sampling: false`; the legacy `unmatched_stacks` field stays empty. Observer errors distinguish deadline, context lookup, metadata extraction, and result handling. No transfer counters are collected while disarmed.
+
+On 27 November 2026, an operator-confirmed visible-mirroring run completed a 10-second metadata window with 180 matched bulk calls, no unmatched calls, no observer errors, no transfer exceptions, and zero captured payload bytes. All calls used endpoint `0x01`; 176 requested 4096 bytes, three requested 2177 bytes, and one requested 2433 bytes. Every return equaled the requested length. This is one steady-state host-submission observation, not a validated frame fixture or an initialization trace. Only one of the two attached devices had permission in the diagnostic process. Raw metadata remains private outside Git.
+
+Before another trial, disconnect the extra panel and verify one matching device and `UsbManager.hasPermission()` in the diagnostic process. Handle the USB grant manually if needed and keep the original app closed. Bring the diagnostic app to the foreground with a synthetic projection surface ready. Coordinate the final mirroring action with the operator. Arm only after an explicit `START`, then have the operator finish the mirroring action manually when the collector confirms the window is active. Confirm the panel visibly mirrors before ending the window, or report that mirroring never started. The window ends at 15 seconds. A second window for steady-state mirroring requires a fresh `START`.
+
+For an empty result, compare pre-filter counts, unmatched stack samples, and observer errors. Zero counts during confirmed visible mirroring indicate that calls did not reach the monitored overloads in this process during the window. Check which process owns projection and consider alternate Java or native I/O paths before widening instrumentation. Nonzero unmatched counts with no records indicate an overload or call-site scope issue. A foreground mirroring service alone is insufficient evidence that projection or USB writes started.
+
+## Correlation and fixture acceptance
+
+There are no device transfer observations or trace-derived fixtures in this branch. For each successful run, keep the archive hashes, test image hash, phase and attachment label privately. Use request type/request/value/index/length and order to match the static call graph. Compare the actual submitted count after short writes. Join only the successfully sent prefixes by observed offsets, keeping retries, errors and transfer boundaries visible. Do not equate host submissions with physical USB bus transactions, or treat a captured positive return as a panel acknowledgment. Use the visual baseline and repeatability as corroboration.
+
+Resolve encoder record boundaries, the C++ length-plus-one byte and frame completion before proposing a golden fixture. Match at least two successful captures with equivalent conditions. Derive the smallest independently reviewable fixture from confirmed fields and original test pixels, replace identifying bytes where structure permits, and document the normalization and private provenance. Record the sample as trace-derived only after it passes the offline parser and the evidence review. Keep raw traces, full frame captures, app files, keys and bundled diagnostic packages out of Git and GitHub Actions. Keep Samsung DeX research independent. PEAQ performs no protocol writes.

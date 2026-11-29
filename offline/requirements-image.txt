@@ -1,0 +1,2 @@
+# Optional offline reference image codec; no USB access.
+Pillow==13.0.0
