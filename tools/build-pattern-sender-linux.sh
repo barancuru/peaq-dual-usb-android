@@ -21,9 +21,11 @@ rm -rf "$OUT"; mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/assets"
 cp "$SEC"/assets/video-tables.bin "$SEC"/assets/video-huffman.bin "$OUT/assets/"
 cp "$ROOT/tools/gpu/tile_encode.comp" "$OUT/assets/"   # 0.54 GPU kodlayıcı (depoda)
 export JAVA_HOME=$(dirname "$JBIN") PATH="$JBIN:$PATH"
-"$JBIN/javac" -nowarn -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$PJAR" -d "$OUT/classes" $(find "$SRC/src" -name '*.java')
+(cd "$SRC/libs" && sha256sum -c --quiet SHA256SUMS)   # 0.81 Shizuku istemcisi (dev.rikka.shizuku 13.1.5, MIT)
+LIBS=$(ls "$SRC"/libs/*.jar | tr '\n' :)
+"$JBIN/javac" -nowarn -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$PJAR:$LIBS" -d "$OUT/classes" $(find "$SRC/src" -name '*.java')
 "$JBIN/jar" cf "$OUT/classes.jar" -C "$OUT/classes" .
-"$JBIN/java" -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --min-api 30 --lib "$PJAR" --output "$OUT/dex" "$OUT/classes.jar"
+"$JBIN/java" -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --min-api 30 --lib "$PJAR" --output "$OUT/dex" "$OUT/classes.jar" "$SRC"/libs/*.jar
 RES=()
 if [ -d "$SRC/res" ]; then "$BT/aapt2" compile --dir "$SRC/res" -o "$OUT/res.zip"; RES=("$OUT/res.zip"); fi
 "$BT/aapt2" link -I "$PJAR" --manifest "$SRC/AndroidManifest.xml" -A "$OUT/assets" -o "$OUT/unsigned.apk" "${RES[@]}"

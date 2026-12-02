@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="tr.curu.peaqsender" android:versionCode="80" android:versionName="0.80-helper-oneshot">
+    package="tr.curu.peaqsender" android:versionCode="81" android:versionName="0.81-shizuku-helper">
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36" />
     <uses-feature android:name="android.hardware.usb.host" android:required="true" />
     <queries>
@@ -11,6 +11,7 @@
     </queries>
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
@@ -44,5 +45,8 @@
         <service android:name=".MirrorService" android:exported="false" android:foregroundServiceType="mediaProjection" />
         <receiver android:name=".GrantReceiver" android:exported="false" />
         <receiver android:name=".ProbeGrantReceiver" android:exported="false" />
+        <!-- 0.81: Shizuku client (dev.rikka.shizuku 13.1.5, MIT) -->
+        <provider android:name="rikka.shizuku.ShizukuProvider" android:authorities="tr.curu.peaqsender.shizuku" android:exported="true" android:multiprocess="false" android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+        <meta-data android:name="moe.shizuku.client.V3_SUPPORT" android:value="true" />
     </application>
 </manifest>

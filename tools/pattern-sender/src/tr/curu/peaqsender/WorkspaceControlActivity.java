@@ -133,6 +133,11 @@ public final class WorkspaceControlActivity extends Activity {
     }
     private void startHelper() {
         if(WorkspaceHelperControl.helperWaiting() || (ids[0]>=0 && ids[1]>=0)){log("Helper zaten çalışıyor.\n");return;}
+        if(ShizukuHelperStarter.running()) {
+            if(!ShizukuHelperStarter.permitted()){rikka.shizuku.Shizuku.requestPermission(ShizukuHelperStarter.PERMISSION_REQUEST);log("Shizuku izni istendi; onaylayınca düğmeye yeniden bas.\n");return;}
+            WorkspaceHelperControl.shutdownRequested=false;
+            ShizukuHelperStarter.start(this,WorkspaceControlActivity::log);return;
+        }
         try{getPackageManager().getPackageInfo(WorkspaceHelperLauncher.TERMUX,0);}
         catch(Exception missing){log("Termux bulunamadı.\n");return;}
         if(!WorkspaceHelperLauncher.runCommandAvailable(this)){startHelperByPaste();return;}
