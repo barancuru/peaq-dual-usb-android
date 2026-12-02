@@ -17,7 +17,7 @@ adb -s "$TARGET" wait-for-device
 adb -s "$TARGET" shell '
 P=peaqbridge; CLASS="tr.curu.$P.WorkspaceHelper"
 if pgrep -f "$CLASS" >/dev/null; then echo "ALREADY running"; exit 0; fi
-CLASSPATH=/data/local/tmp/codex-peaq-workspace.jar setsid nohup app_process / "$CLASS" persist \
+CLASSPATH=/data/local/tmp/peaq-helper-dex.jar setsid nohup app_process / "$CLASS" persist dex \
   </dev/null >/data/local/tmp/peaq-helper.log 2>&1 &
 sleep 2
 if pgrep -f "$CLASS" >/dev/null; then echo "STARTED"; else echo "ERROR helper exited"; fi
