@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="tr.curu.peaqsender" android:versionCode="79" android:versionName="0.79-zero-copy">
+    package="tr.curu.peaqsender" android:versionCode="80" android:versionName="0.80-helper-oneshot">
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36" />
     <uses-feature android:name="android.hardware.usb.host" android:required="true" />
     <queries>

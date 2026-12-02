@@ -10,7 +10,7 @@ public final class WorkspaceBridgeProvider extends ContentProvider {
         if(Binder.getCallingUid()!=2000)throw new SecurityException("Authorized adb shell only");
         if(WorkspaceProtocol.WAIT.equals(method)) {
             WorkspaceHelperControl.polled();
-            Bundle result=new Bundle();result.putBoolean(WorkspaceProtocol.EXTRA_SHUTDOWN,WorkspaceHelperControl.shutdownRequested);
+            Bundle result=new Bundle();result.putBoolean(WorkspaceProtocol.EXTRA_SHUTDOWN,WorkspaceHelperControl.takeShutdown());
             IBinder bridge=WorkspaceBridgeService.activeBridge();
             if(bridge!=null)result.putBinder(WorkspaceProtocol.EXTRA_BRIDGE,bridge);
             return result;
